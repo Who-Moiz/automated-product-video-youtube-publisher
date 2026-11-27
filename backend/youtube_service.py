@@ -253,6 +253,16 @@ def execute_publish_job(job_id: int) -> dict:
 
         acct = db.query(YouTubeAccount).filter(YouTubeAccount.user_id == job.user_id).first()
         mode = get_youtube_mode()
+        tags = [t.strip() for t in (job.tags_csv or "").split(",") if t.strip()]
+        if not job.title or len(job.title) > 100:
+            raise ValueError("YouTube title must be 1..100 characters.")
+        if job.privacy_status not in ("public", "unlisted", "private"):
+            raise ValueError("privacy_status must be public, unlisted, or private.")
+
+        thumb_attached = False
+        if job.video and job.video.thumbnail_key:
+            thumb_path = resolve_local_media_path(job.video.thumbnail_key)
+            thumb_attached = thumb_path.exists() or mode == "live"
 
         if mode == "live" and acct and acct.mode == "live":
             creds = _refresh_credentials_if_needed(acct, db)
@@ -262,7 +272,6 @@ def execute_publish_job(job_id: int) -> dict:
                     "Local video staging copy required for live YouTube upload."
                 )
             youtube = build("youtube", "v3", credentials=creds)
-            tags = [t.strip() for t in (job.tags_csv or "").split(",") if t.strip()]
             body = {
                 "snippet": {
                     "title": job.title[:100],
@@ -287,8 +296,12 @@ def execute_publish_job(job_id: int) -> dict:
                         videoId=yt_vid_id,
                         media_body=MediaFileUpload(str(thumb_path)),
                     ).execute()
+                    thumb_attached = True
             job.publish_mode = "live"
         else:
+            local_video = resolve_local_media_path(job.video.object_key)
+            if not local_video.exists():
+                raise FileNotFoundError(f"Staged video asset missing: {job.video.object_key}")
             # Deterministic 11-char YouTube-compatible synthetic video ID for dry_run verification.
             digest = hashlib.sha1(f"{job.id}:{job.title}:{job.video.sha256_hex}".encode()).hexdigest()
             yt_vid_id = f"DRY{digest[:8].upper()}"
@@ -305,7 +318,9 @@ def execute_publish_job(job_id: int) -> dict:
                 level="SUCCESS",
                 message=(
                     f"Published ({job.publish_mode}): video_id={yt_vid_id}, "
-                    f"privacy={job.privacy_status}, url={job.youtube_url}"
+                    f"title='{job.title}', tags={tags}, privacy={job.privacy_status}, "
+                    f"desc_chars={len(job.description or '')}, thumbnail_set={thumb_attached}, "
+                    f"url={job.youtube_url}"
                 ),
                 is_dry_run=job.publish_mode == "dry_run",
             )

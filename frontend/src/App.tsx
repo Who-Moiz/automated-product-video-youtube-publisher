@@ -64,6 +64,9 @@ export default function App() {
     return dt.toISOString().slice(0, 16);
   });
   const [editingJobId, setEditingJobId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>("All");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [expandedLogId, setExpandedLogId] = useState<number | null>(null);
 
   const authHeaders = (): HeadersInit => ({ Authorization: `Bearer ${token}` });
 
@@ -241,9 +244,20 @@ export default function App() {
     await loadWorkspace();
   };
 
+  const retryJob = async (jobId: number) => {
+    const res = await fetch(`/api/jobs/${jobId}/retry`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    setStatusMsg(res.ok ? `Retry succeeded #${jobId} -> ${data.youtube_url}` : data.detail || "Retry failed");
+    await loadWorkspace();
+  };
+
   const deleteJob = async (jobId: number) => {
-    await fetch(`/api/jobs/${jobId}`, { method: "DELETE", headers: authHeaders() });
-    setStatusMsg(`Deleted job #${jobId}.`);
+    const res = await fetch(`/api/jobs/${jobId}`, { method: "DELETE", headers: authHeaders() });
+    setConfirmDeleteId(null);
+    setStatusMsg(res.ok ? `Deleted job #${jobId}.` : "Failed to delete job.");
     await loadWorkspace();
   };
 
@@ -452,12 +466,23 @@ export default function App() {
             )}
             <table style={{ marginTop: 10 }}>
               <thead>
-                <tr><th>File</th><th>Product</th><th>Mode</th><th>Action</th></tr>
+                <tr><th>File</th><th>Thumbnail</th><th>Product</th><th>Mode</th><th>Action</th></tr>
               </thead>
               <tbody>
                 {videos.map((v) => (
                   <tr key={v.id}>
                     <td>{v.filename}</td>
+                    <td>
+                      {v.thumbnail_url ? (
+                        <img
+                          src={v.thumbnail_url}
+                          alt="thumb"
+                          style={{ width: 48, height: 32, objectFit: "cover", borderRadius: 4 }}
+                        />
+                      ) : (
+                        <span style={{ fontSize: 11, color: "#94a3b8" }}>None</span>
+                      )}
+                    </td>
                     <td>{v.product_name}</td>
                     <td>{v.storage_mode}</td>
                     <td>
@@ -512,8 +537,8 @@ export default function App() {
           </div>
 
           <div className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ marginTop: 0 }}>Publish Queue &amp; Status Logs</h3>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <h3 style={{ margin: 0 }}>Publish Queue &amp; Status Logs</h3>
               <button
                 className="btn secondary"
                 onClick={async () => {
@@ -524,50 +549,130 @@ export default function App() {
                 <RefreshCw size={13} /> Poll Due Jobs
               </button>
             </div>
-            {jobs.map((j) => (
-              <div key={j.id} className="card" style={{ padding: 12, marginBottom: 10 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <strong>#{j.id} {j.title}</strong>
-                  <span className={`pill pill-${j.status}`}>{j.status}</span>
-                </div>
-                <div style={{ fontSize: 12, color: "#475569", margin: "4px 0" }}>
-                  SKU: {j.sku_code} · {j.campaign} · Privacy: {j.privacy_status} · Scheduled:{" "}
-                  {j.scheduled_at ? new Date(j.scheduled_at).toLocaleString() : "—"}
-                </div>
-                {j.youtube_url && (
-                  <div style={{ fontSize: 12, marginBottom: 6 }}>
-                    <a href={j.youtube_url} target="_blank" rel="noreferrer" style={{ color: "#2563eb", fontWeight: 600 }}>
-                      <ExternalLink size={12} /> {j.youtube_url} ({j.publish_mode})
-                    </a>
+
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+              {[
+                { key: "All", label: `All (${jobs.length})` },
+                { key: "Scheduled", label: `Scheduled (${jobs.filter((x) => x.status === "Scheduled").length})` },
+                { key: "Pending", label: `Pending (${jobs.filter((x) => x.status === "Pending").length})` },
+                { key: "Published", label: `Successful (${jobs.filter((x) => x.status === "Published").length})` },
+                { key: "Failed", label: `Failed (${jobs.filter((x) => x.status === "Failed").length})` },
+                { key: "Draft", label: `Draft (${jobs.filter((x) => x.status === "Draft").length})` },
+              ].map((st) => (
+                <button
+                  key={st.key}
+                  className={`tab-btn ${statusFilter === st.key ? "active" : ""}`}
+                  style={{ padding: "6px 10px", fontSize: 12 }}
+                  onClick={() => setStatusFilter(st.key)}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+
+            {jobs
+              .filter((j) => statusFilter === "All" || j.status === statusFilter)
+              .map((j) => (
+                <div key={j.id} className="card" style={{ padding: 12, marginBottom: 10 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      {j.thumbnail_url && (
+                        <img
+                          src={j.thumbnail_url}
+                          alt="thumb"
+                          style={{ width: 52, height: 34, objectFit: "cover", borderRadius: 6, border: "1px solid #cbd5e1" }}
+                        />
+                      )}
+                      <strong>#{j.id} {j.title}</strong>
+                    </div>
+                    <span className={`pill pill-${j.status}`}>
+                      {j.status === "Published" ? "Successful (Published)" : j.status}
+                    </span>
                   </div>
-                )}
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {j.status !== "Published" && (
-                    <>
-                      <button className="btn" onClick={() => publishNow(j.id)}><Play size={12} /> Publish Now</button>
-                      <button
-                        className="btn secondary"
-                        onClick={() => {
-                          setEditingJobId(j.id);
-                          setJobTitle(j.title);
-                          setJobDesc(j.description);
-                          setJobTags(j.tags_csv);
-                          setPrivacy(j.privacy_status);
-                        }}
-                      >
-                        <Edit3 size={12} /> Edit
+                  <div style={{ fontSize: 12, color: "#475569", margin: "6px 0" }}>
+                    SKU: {j.sku_code} · {j.campaign} · Visibility: <strong>{j.privacy_status}</strong> · Scheduled:{" "}
+                    {j.scheduled_at ? new Date(j.scheduled_at).toLocaleString() : "—"}
+                  </div>
+                  {j.tags?.length > 0 && (
+                    <div style={{ fontSize: 11, color: "#64748b", marginBottom: 6 }}>
+                      Tags: {j.tags.map((t: string) => `#${t}`).join(" ")}
+                    </div>
+                  )}
+                  {j.status === "Failed" && j.last_error && (
+                    <div style={{ fontSize: 12, color: "#991b1b", background: "#fee2e2", padding: "6px 8px", borderRadius: 6, marginBottom: 6 }}>
+                      Error (retries: {j.retry_count}): {j.last_error}
+                    </div>
+                  )}
+                  {j.youtube_url && (
+                    <div style={{ fontSize: 12, marginBottom: 6 }}>
+                      <a href={j.youtube_url} target="_blank" rel="noreferrer" style={{ color: "#2563eb", fontWeight: 600 }}>
+                        <ExternalLink size={12} /> {j.youtube_url} ({j.publish_mode})
+                      </a>
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    {j.status !== "Published" && j.status !== "Failed" && (
+                      <>
+                        <button className="btn" onClick={() => publishNow(j.id)}><Play size={12} /> Publish Now</button>
+                        <button
+                          className="btn secondary"
+                          onClick={() => {
+                            setEditingJobId(j.id);
+                            setJobTitle(j.title);
+                            setJobDesc(j.description || "");
+                            setJobTags(j.tags_csv || "");
+                            setPrivacy(j.privacy_status);
+                            if (j.scheduled_at) {
+                              const d = new Date(j.scheduled_at);
+                              const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+                                .toISOString()
+                                .slice(0, 16);
+                              setScheduledAt(localIso);
+                            }
+                          }}
+                        >
+                          <Edit3 size={12} /> Edit
+                        </button>
+                      </>
+                    )}
+                    {j.status === "Failed" && (
+                      <button className="btn" onClick={() => retryJob(j.id)}>
+                        <RefreshCw size={12} /> Retry Publish
                       </button>
-                    </>
-                  )}
-                  {j.status === "Published" && (
-                    <button className="btn secondary" onClick={() => triggerSentiment(j.id)}>
-                      <Send size={12} /> Send to Phase 2 Sentiment
+                    )}
+                    {j.status === "Published" && (
+                      <button className="btn secondary" onClick={() => triggerSentiment(j.id)}>
+                        <Send size={12} /> Send to Phase 2 Sentiment
+                      </button>
+                    )}
+                    <button
+                      className="btn secondary"
+                      onClick={() => setExpandedLogId(expandedLogId === j.id ? null : j.id)}
+                    >
+                      Logs ({j.logs?.length || 0})
                     </button>
+                    {confirmDeleteId === j.id ? (
+                      <>
+                        <button className="btn danger" onClick={() => deleteJob(j.id)}>Confirm Delete</button>
+                        <button className="btn secondary" onClick={() => setConfirmDeleteId(null)}>Cancel</button>
+                      </>
+                    ) : (
+                      <button className="btn danger" onClick={() => setConfirmDeleteId(j.id)}>
+                        <Trash2 size={12} /> Delete
+                      </button>
+                    )}
+                  </div>
+                  {expandedLogId === j.id && j.logs?.length > 0 && (
+                    <ul style={{ marginTop: 8, paddingLeft: 18, fontSize: 11, color: "#334155" }}>
+                      {j.logs.map((lg: any) => (
+                        <li key={lg.id}>
+                          <strong>[{lg.level}]</strong> {lg.message}
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                  <button className="btn danger" onClick={() => deleteJob(j.id)}><Trash2 size={12} /> Delete</button>
                 </div>
-              </div>
-            ))}
+              ))}
           </div>
         </div>
       )}

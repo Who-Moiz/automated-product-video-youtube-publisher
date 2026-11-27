@@ -195,9 +195,11 @@ def _serialize_job(job: PublishJob) -> dict:
         "campaign": job.product.campaign if job.product else None,
         "video_id": job.video_id,
         "video_url": job.video.storage_url if job.video else None,
+        "thumbnail_url": job.video.thumbnail_url if job.video else None,
         "title": job.title,
         "description": job.description,
         "tags_csv": job.tags_csv,
+        "tags": [t.strip() for t in (job.tags_csv or "").split(",") if t.strip()],
         "privacy_status": job.privacy_status,
         "scheduled_at": job.scheduled_at.isoformat() if job.scheduled_at else None,
         "status": job.status,
@@ -492,6 +494,36 @@ async def upload_video(
         db.close()
 
 
+@app.post("/api/videos/{video_id}/thumbnail")
+async def update_video_thumbnail(
+    video_id: int,
+    thumbnail_file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+):
+    db = get_session()
+    try:
+        asset = (
+            db.query(VideoAsset)
+            .filter(VideoAsset.id == video_id, VideoAsset.user_id == user.id)
+            .first()
+        )
+        if not asset:
+            raise HTTPException(status_code=404, detail="Video asset not found.")
+        t_ext = Path(thumbnail_file.filename or "thumb.jpg").suffix.lower()
+        if t_ext not in ALLOWED_IMAGE_EXTS:
+            raise HTTPException(status_code=400, detail=f"Unsupported thumbnail format: {t_ext}")
+        t_bytes = await thumbnail_file.read()
+        sku = asset.product.sku_code if asset.product else f"VID-{video_id}"
+        t_key = f"thumbnails/{sku}/{secrets.token_hex(4)}{t_ext}"
+        t_stored = upload_bytes(t_key, t_bytes, thumbnail_file.content_type or "image/jpeg")
+        asset.thumbnail_key = t_key
+        asset.thumbnail_url = t_stored["storage_url"]
+        db.commit()
+        return {"video_id": asset.id, "thumbnail_url": asset.thumbnail_url}
+    finally:
+        db.close()
+
+
 @app.get("/api/videos")
 def list_videos(user: User = Depends(get_current_user)):
     db = get_session()
@@ -655,6 +687,33 @@ def publish_now(job_id: int, user: User = Depends(get_current_user)):
         return execute_publish_job(job_id)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Publish failed: {exc}") from exc
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: int, user: User = Depends(get_current_user)):
+    db = get_session()
+    try:
+        job = db.query(PublishJob).filter(PublishJob.id == job_id, PublishJob.user_id == user.id).first()
+        if not job:
+            raise HTTPException(status_code=404, detail="Publish job not found.")
+        if job.status == "Published":
+            raise HTTPException(status_code=400, detail="Job is already published.")
+        db.add(
+            PublishLog(
+                job_id=job.id,
+                level="INFO",
+                message=f"Manual retry initiated (previous retry_count={job.retry_count}).",
+                is_dry_run=get_youtube_mode() == "dry_run",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        return execute_publish_job(job_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Retry failed: {exc}") from exc
 
 
 @app.post("/api/scheduler/run-due")

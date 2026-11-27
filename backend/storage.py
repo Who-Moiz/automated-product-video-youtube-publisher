@@ -9,7 +9,7 @@ from pathlib import Path
 import boto3
 from botocore.config import Config
 
-from backend.models import STORAGE_DIR
+import backend.models as models_mod
 
 
 def get_r2_mode() -> str:
@@ -69,7 +69,7 @@ def upload_bytes(
         }
 
     # Local dry_run storage mirrors R2 object keys so local streaming & thumbnails work seamlessly.
-    target = (STORAGE_DIR / object_key).resolve()
+    target = (models_mod.STORAGE_DIR / object_key).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
     return {
@@ -82,7 +82,7 @@ def upload_bytes(
 
 
 def resolve_local_media_path(object_key: str) -> Path:
-    root = STORAGE_DIR.resolve()
+    root = models_mod.STORAGE_DIR.resolve()
     target = (root / object_key).resolve()
     if root not in target.parents and target != root:
         raise ValueError("Invalid media object key.")

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 import backend.app as app_mod
 import backend.models as models_mod
+import backend.youtube_service as yt_mod
 from backend.models import YouTubeAccount, configure_db, decrypt_secret, get_session
 from backend.scheduler import process_due_jobs
 
@@ -17,6 +18,7 @@ def test_full_publisher_workflow_with_auth_r2_oauth_scheduler(tmp_path: Path, mo
     monkeypatch.setattr(models_mod, "DATA_DIR", tmp_path)
     monkeypatch.setattr(models_mod, "STORAGE_DIR", storage_dir)
     monkeypatch.setattr(models_mod, "EXPORTS_DIR", exports_dir)
+    monkeypatch.setattr(yt_mod, "EXPORTS_DIR", exports_dir)
     monkeypatch.setenv("R2_MODE", "dry_run")
     monkeypatch.setenv("YOUTUBE_PUBLISH_MODE", "dry_run")
 
@@ -81,7 +83,7 @@ def test_full_publisher_workflow_with_auth_r2_oauth_scheduler(tmp_path: Path, mo
     assert img_resp.status_code == 200
     assert len(img_resp.json()["uploaded"]) == 3
 
-    # 5. Upload external video + thumbnail & verify browser streaming endpoint
+    # 5. Upload external video + custom thumbnail & verify browser streaming + thumbnail update
     vid_resp = client.post(
         "/api/videos/upload",
         headers=headers,
@@ -93,10 +95,38 @@ def test_full_publisher_workflow_with_auth_r2_oauth_scheduler(tmp_path: Path, mo
     )
     assert vid_resp.status_code == 200
     video_id = vid_resp.json()["id"]
-    media_resp = client.get(vid_resp.json()["storage_url"])
-    assert media_resp.status_code == 200
+    assert vid_resp.json()["thumbnail_url"].startswith("/api/media/thumbnails/")
+    assert client.get(vid_resp.json()["storage_url"]).status_code == 200
+    assert client.get(vid_resp.json()["thumbnail_url"]).status_code == 200
 
-    # 6. Schedule, edit, and automatically publish via scheduler worker
+    # Replace thumbnail cleanly via dedicated endpoint
+    thumb_upd = client.post(
+        f"/api/videos/{video_id}/thumbnail",
+        headers=headers,
+        files={"thumbnail_file": ("new_thumb.png", b"fake-png-thumb", "image/png")},
+    )
+    assert thumb_upd.status_code == 200
+    assert thumb_upd.json()["thumbnail_url"].endswith(".png")
+
+    # 6. Schedule job, edit metadata + scheduled_at, delete a second job, and verify failure + retry
+    future_time = (datetime.now(timezone.utc) + timedelta(minutes=20)).isoformat()
+    delete_target = client.post(
+        "/api/jobs",
+        headers=headers,
+        json={
+            "product_id": prod_id,
+            "video_id": video_id,
+            "title": "Temporary Draft to Delete",
+            "privacy_status": "private",
+            "scheduled_at": future_time,
+            "status": "Scheduled",
+        },
+    )
+    assert delete_target.status_code == 200
+    del_id = delete_target.json()["id"]
+    assert client.delete(f"/api/jobs/{del_id}", headers=headers).status_code == 200
+    assert all(j["id"] != del_id for j in client.get("/api/jobs", headers=headers).json()["jobs"])
+
     past_due = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
     job_resp = client.post(
         "/api/jobs",
@@ -108,28 +138,61 @@ def test_full_publisher_workflow_with_auth_r2_oauth_scheduler(tmp_path: Path, mo
             "description": "Shop 3-piece lawn in Lahore & Karachi",
             "tags_csv": "Pakistan,LawnSuit,Eid",
             "privacy_status": "unlisted",
-            "scheduled_at": past_due,
+            "scheduled_at": future_time,
             "status": "Scheduled",
         },
     )
     assert job_resp.status_code == 200
     job_id = job_resp.json()["id"]
 
+    # Edit scheduled job metadata & scheduled time
     upd = client.put(
         f"/api/jobs/{job_id}",
         headers=headers,
-        json={"title": "Gulnar Eid Lawn 2026 Promo"},
+        json={
+            "title": "Gulnar Eid Lawn 2026 Promo",
+            "tags_csv": "Pakistan,LawnSuit,Eid2026,Lahore",
+            "privacy_status": "public",
+            "scheduled_at": past_due,
+        },
     )
     assert upd.status_code == 200
     assert upd.json()["title"] == "Gulnar Eid Lawn 2026 Promo"
+    assert upd.json()["privacy_status"] == "public"
+    assert upd.json()["tags"] == ["Pakistan", "LawnSuit", "Eid2026", "Lahore"]
 
-    processed = process_due_jobs()
-    assert len(processed) == 1
-    assert processed[0]["status"] == "Published"
-    assert processed[0]["youtube_video_id"].startswith("DRY")
+    # Simulate transient failure (e.g., staged media temporarily missing), then verify Failed status & retry recovery
+    video_key = vid_resp.json()["storage_url"].replace("/api/media/", "")
+    staged_file = storage_dir / video_key
+    raw_video_bytes = staged_file.read_bytes()
+    staged_file.unlink()
+
+    failed_run = process_due_jobs()
+    assert len(failed_run) == 1
+    assert failed_run[0]["status"] == "Failed"
+
+    jobs_after_fail = client.get("/api/jobs", headers=headers).json()["jobs"]
+    failed_job = next(j for j in jobs_after_fail if j["id"] == job_id)
+    assert failed_job["status"] == "Failed"
+    assert failed_job["retry_count"] == 1
+    assert "missing" in (failed_job["last_error"] or "").lower()
+    assert any(log["level"] == "ERROR" for log in failed_job["logs"])
+
+    # Restore file and retry failed job via /api/jobs/{id}/retry
+    staged_file.write_bytes(raw_video_bytes)
+    retry_resp = client.post(f"/api/jobs/{job_id}/retry", headers=headers)
+    assert retry_resp.status_code == 200
+    assert retry_resp.json()["status"] == "Published"
+    assert retry_resp.json()["youtube_video_id"].startswith("DRY")
+
+    jobs_after_retry = client.get("/api/jobs", headers=headers).json()["jobs"]
+    published_job = next(j for j in jobs_after_retry if j["id"] == job_id)
+    assert published_job["status"] == "Published"
+    assert published_job["thumbnail_url"].endswith(".png")
+    assert any("thumbnail_set=True" in log["message"] for log in published_job["logs"])
 
     # 7. Verify published manifest & budget priorities feedback endpoint
     manifest = client.get("/api/videos/published").json()
     assert len(manifest["videos"]) == 1
-    assert manifest["videos"][0]["youtube_video_id"] == processed[0]["youtube_video_id"]
+    assert manifest["videos"][0]["youtube_video_id"] == retry_resp.json()["youtube_video_id"]
     assert client.get("/api/ecosystem/budget-priorities").status_code == 200
