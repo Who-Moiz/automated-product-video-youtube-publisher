@@ -1,0 +1,81 @@
+:root {
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #0f172a;
+  background-color: #f8fafc;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.container { max-width: 1320px; margin: 0 auto; padding: 20px 24px 48px; }
+.header {
+  background: linear-gradient(135deg, #1e1b4b 0%, #3730a3 60%, #4338ca 100%);
+  color: #ffffff;
+  border-radius: 14px;
+  padding: 22px 26px;
+  margin-bottom: 18px;
+}
+.badge {
+  display: inline-block;
+  background: rgba(255, 255, 255, 0.18);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-right: 8px;
+}
+.card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.tab-btn {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #334155;
+  padding: 9px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab-btn.active { background: #3730a3; color: #fff; border-color: #3730a3; }
+.btn {
+  border: none;
+  background: #3730a3;
+  color: #fff;
+  padding: 8px 13px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn.secondary { background: #e2e8f0; color: #0f172a; }
+.btn.danger { background: #dc2626; color: #fff; }
+.input, select, textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 10px;
+  background: #fff;
+}
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+th { background: #f8fafc; color: #475569; }
+.pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.pill-Draft { background: #f1f5f9; color: #334155; }
+.pill-Scheduled { background: #dbeafe; color: #1d4ed8; }
+.pill-Pending { background: #fef3c7; color: #92400e; }
+.pill-Published { background: #dcfce7; color: #166534; }
+.pill-Failed { background: #fee2e2; color: #991b1b; }
